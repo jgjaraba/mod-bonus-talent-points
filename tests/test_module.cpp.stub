@@ -4,20 +4,33 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "SpellMgr.h"
 #include "World.h"
 #include <cassert>
 #include <iostream>
 #include <vector>
 
 ConfigMgr* ConfigMgr::instance() { static ConfigMgr config; return &config; }
+SpellMgr* SpellMgr::instance() { static SpellMgr mgr; return &mgr; }
 std::vector<PlayerScript*> PlayerScript::all;
 std::vector<WorldScript*> WorldScript::all;
 GlyphStore sGlyphPropertiesStore;
+GlyphSlotStore sGlyphSlotStore;
 ObjectMgr objMgr;
 ObjectMgr* sObjectMgr = &objMgr;
 World world;
 World* sWorld = &world;
 DatabaseStub WorldDatabase;
+std::vector<SpellCastResult> castResults;
+std::vector<Player*> castResultCasters;
+std::vector<SpellInfo const*> castResultSpells;
+std::vector<uint8> castResultCounts;
+void Spell::SendCastResult(Player* caster, SpellInfo const* spellInfo, uint8 castCount, SpellCastResult result) {
+    castResultCasters.push_back(caster);
+    castResultSpells.push_back(spellInfo);
+    castResultCounts.push_back(castCount);
+    castResults.push_back(result);
+}
 void Addmod_bonus_talent_pointsScripts();
 
 uint32 Allowed(uint32 level, uint8 cl = 1, uint32 map = 0) {
@@ -30,7 +43,73 @@ void Login(Player* p) { for (auto script : PlayerScript::all) script->OnPlayerLo
 void Level(Player* p) { for (auto script : PlayerScript::all) script->OnPlayerLevelChanged(p, uint8(p->GetLevel()-1)); }
 void Spec(Player* p) { for (auto script : PlayerScript::all) script->OnPlayerAfterSpecSlotChanged(p, 1); }
 void Load() { for (auto script : WorldScript::all) script->OnAfterConfigLoad(false); }
+bool CanUse(Player* p, Item* item, uint32 glyphIndex) {
+    for (auto script : PlayerScript::all)
+        if (!script->OnPlayerCanCastItemUseSpell(p, item, SpellCastTargets{}, 7, glyphIndex))
+            return false;
+    return true;
+}
+
 int main() {
+    sGlyphPropertiesStore.entries[123] = {123, 4567, 0}; // major glyph used by existing cleanup test
+    sGlyphPropertiesStore.entries[201] = {201, 6001, 0}; // major
+    sGlyphPropertiesStore.entries[202] = {202, 6002, 1}; // minor
+
+    // Real GlyphSlot.dbc layout: Order 1..6 map to row IDs 21..26 with
+    // TypeFlags 0 (major) / 1 (minor).
+    uint32 const slotTypeFlags[6] = {0, 1, 1, 0, 1, 0};
+    for (uint32 i = 0; i < 6; ++i)
+        sGlyphSlotStore.entries[21 + i] = {21 + i, slotTypeFlags[i], i + 1};
+
+    SpellInfo oldAuraSpell;
+    oldAuraSpell.Id = 4567;
+    sSpellMgr->spells[4567] = oldAuraSpell;
+
+    auto addGlyphItemSpell = [](uint32 spellId, uint32 glyphId) {
+        SpellInfo info;
+        info.Id = spellId;
+        info.Effects[0].Effect = SPELL_EFFECT_APPLY_GLYPH;
+        info.Effects[0].MiscValue = static_cast<int32>(glyphId);
+        sSpellMgr->spells[spellId] = info;
+    };
+    addGlyphItemSpell(7001, 201);
+    addGlyphItemSpell(7002, 202);
+    addGlyphItemSpell(7004, 0);
+    addGlyphItemSpell(7005, 999); // missing GlyphProperties row
+
+    ItemTemplate majorGlyphItemTemplate;
+    majorGlyphItemTemplate.Spells[0].SpellId = 7001;
+    majorGlyphItemTemplate.Spells[0].SpellTrigger = ITEM_SPELLTRIGGER_ON_USE;
+    Item majorGlyphItem;
+    majorGlyphItem.tmpl = &majorGlyphItemTemplate;
+
+    ItemTemplate minorGlyphItemTemplate;
+    minorGlyphItemTemplate.Spells[0].SpellId = 7002;
+    minorGlyphItemTemplate.Spells[0].SpellTrigger = ITEM_SPELLTRIGGER_ON_USE;
+    Item minorGlyphItem;
+    minorGlyphItem.tmpl = &minorGlyphItemTemplate;
+
+    ItemTemplate zeroGlyphItemTemplate;
+    zeroGlyphItemTemplate.Spells[0].SpellId = 7004;
+    zeroGlyphItemTemplate.Spells[0].SpellTrigger = ITEM_SPELLTRIGGER_ON_USE;
+    Item zeroGlyphItem;
+    zeroGlyphItem.tmpl = &zeroGlyphItemTemplate;
+
+    ItemTemplate missingGlyphItemTemplate;
+    missingGlyphItemTemplate.Spells[0].SpellId = 7005;
+    missingGlyphItemTemplate.Spells[0].SpellTrigger = ITEM_SPELLTRIGGER_ON_USE;
+    Item missingGlyphItem;
+    missingGlyphItem.tmpl = &missingGlyphItemTemplate;
+
+    ItemTemplate ordinaryItemTemplate;
+    ordinaryItemTemplate.Spells[0].SpellId = 7003;
+    ordinaryItemTemplate.Spells[0].SpellTrigger = ITEM_SPELLTRIGGER_ON_USE;
+    SpellInfo ordinarySpell;
+    ordinarySpell.Id = 7003;
+    sSpellMgr->spells[7003] = ordinarySpell;
+    Item ordinaryItem;
+    ordinaryItem.tmpl = &ordinaryItemTemplate;
+
     objMgr.rows.emplace(0,GossipMenuItems{0,16,18,10000000});
     objMgr.rows.emplace(42,GossipMenuItems{42,7,18,5000000});
     Addmod_bonus_talent_pointsScripts();
@@ -57,9 +136,13 @@ int main() {
     p.SetLevel(80); Level(&p);
     assert(p.glyphMask == 0x3F);
     p.glyphs[5] = 123;
+    Aura triggeredOld;
+    triggeredOld.triggeredByAuraSpellInfo = &sSpellMgr->spells[4567];
+    p.ownedAuras[1] = &triggeredOld;
     p.SetLevel(60); Spec(&p);
     assert(p.glyphs[5] == 0 && p.glyphSaveCalls == 1);
     assert(p.removedAuras.size()==1 && p.removedAuras[0] == 4567);
+    assert(p.ownedAuras.empty());
 
     assert(sWorld->minimumDualSpecLevel == 40);
     assert(objMgr.rows.equal_range(0).first->second.BoxMoney == 10000000);
@@ -76,5 +159,139 @@ int main() {
     Load();
     assert(objMgr.rows.equal_range(0).first->second.BoxMoney == 10000000);
     assert(objMgr.rows.equal_range(42).first->second.BoxMoney == 5000000);
-    std::cout << "PASS: bonus talents, DK, glyph masks/cleanup, dual spec price and level, reload/restore\n";
+
+    // Early custom unlock: Major2 (slot 3) at 25 instead of vanilla 30.
+    sConfigMgr->options["GlyphUnlocks.Enable"] = "1";
+    sConfigMgr->options["GlyphUnlocks.Major1.Level"] = "15";
+    sConfigMgr->options["GlyphUnlocks.Minor1.Level"] = "15";
+    sConfigMgr->options["GlyphUnlocks.Minor2.Level"] = "50";
+    sConfigMgr->options["GlyphUnlocks.Major2.Level"] = "25";
+    sConfigMgr->options["GlyphUnlocks.Minor3.Level"] = "70";
+    sConfigMgr->options["GlyphUnlocks.Major3.Level"] = "80";
+    Load();
+
+    Player early(25);
+    Login(&early);
+    assert(early.glyphMask == 0x0B); // bits 0,1,3
+    early.glyphs[3] = 123;
+    early.AddAura(4567);
+    Aura triggeredByOldGlyph;
+    triggeredByOldGlyph.triggeredByAuraSpellInfo = &sSpellMgr->spells[4567];
+    early.ownedAuras[1] = &triggeredByOldGlyph;
+
+    castResults.clear();
+    // The core's EffectApplyGlyph would reject slot 3 below 30; the module must
+    // take over, apply glyph 201, remove/replace the old glyph and consume once.
+    assert(!CanUse(&early, &majorGlyphItem, 3));
+    assert(early.glyphMask == 0x0B);
+    assert(early.destroyedCount == 1 && early.destroyedItems.back() == &majorGlyphItem);
+    assert(early.glyphs[3] == 201);
+    assert(early.glyphSaveCalls == 1);
+    assert(early.learnedSpells.size() == 1 && early.learnedSpells[0] == 6001);
+    assert(early.unlearnedSpells.size() == 1 && early.unlearnedSpells[0] == 4567);
+    assert(early.removedAuras.size() == 1 && early.removedAuras[0] == 4567);
+    assert(early.castSpells.size() == 1 && early.castSpells[0] == 6001);
+    assert(early.talentsInfoCalls == 1);
+    assert(early.HasAura(6001) && !early.HasAura(4567));
+    assert(early.ownedAuras.empty());
+    assert(castResults.size() == 1 && castResults.back() == SPELL_FAILED_DONT_REPORT);
+    assert(castResultCasters.back() == &early);
+    assert(castResultSpells.back() == sSpellMgr->GetSpellInfo(7001));
+    assert(castResultCounts.back() == 7);
+
+    // Duplicate glyph aura: reject without consuming.
+    uint32 destroyedBefore = early.destroyedCount;
+    assert(!CanUse(&early, &majorGlyphItem, 3));
+    assert(early.destroyedCount == destroyedBefore);
+    assert(!castResults.empty() && castResults.back() == SPELL_FAILED_UNIQUE_GLYPH);
+    assert(castResultSpells.back() == sSpellMgr->GetSpellInfo(7001));
+
+    // Locked slot according to module config (Minor2 still requires 50): reject
+    // without consuming, even though this client could send the request.
+    destroyedBefore = early.destroyedCount;
+    uint32 oldMinorSlotGlyph = early.glyphs[2];
+    assert(!CanUse(&early, &minorGlyphItem, 2));
+    assert(early.destroyedCount == destroyedBefore);
+    assert(early.glyphs[2] == oldMinorSlotGlyph);
+    assert(castResults.back() == SPELL_FAILED_GLYPH_SOCKET_LOCKED);
+    assert(castResultSpells.back() == sSpellMgr->GetSpellInfo(7002));
+
+    // Wrong glyph type for an early-unlocked major slot: reject without consuming.
+    destroyedBefore = early.destroyedCount;
+    assert(!CanUse(&early, &minorGlyphItem, 3));
+    assert(early.destroyedCount == destroyedBefore);
+    assert(early.glyphs[3] == 201);
+    assert(castResults.back() == SPELL_FAILED_INVALID_GLYPH);
+    assert(castResultSpells.back() == sSpellMgr->GetSpellInfo(7002));
+
+    // Slot 0 at level 25 is already allowed by the vanilla core threshold (15):
+    // the module must defer and neither apply nor consume the glyph itself.
+    destroyedBefore = early.destroyedCount;
+    uint32 oldSlot0Glyph = early.glyphs[0];
+    size_t oldCastCount = early.castSpells.size();
+    assert(CanUse(&early, &majorGlyphItem, 0));
+    assert(early.destroyedCount == destroyedBefore);
+    assert(early.glyphs[0] == oldSlot0Glyph);
+    assert(early.castSpells.size() == oldCastCount);
+
+    // Ordinary (non-glyph) items are untouched.
+    assert(CanUse(&early, &ordinaryItem, 3));
+    assert(early.destroyedCount == destroyedBefore);
+
+    // Malformed slot index, missing glyph id and missing GlyphProperties must
+    // all fail without consuming the glyph item.
+    assert(!CanUse(&early, &majorGlyphItem, 6));
+    assert(early.destroyedCount == destroyedBefore);
+    assert(castResults.back() == SPELL_FAILED_INVALID_GLYPH);
+    assert(castResultSpells.back() == sSpellMgr->GetSpellInfo(7001));
+
+    assert(!CanUse(&early, &zeroGlyphItem, 3));
+    assert(early.destroyedCount == destroyedBefore);
+    assert(castResults.back() == SPELL_FAILED_INVALID_GLYPH);
+    assert(castResultSpells.back() == sSpellMgr->GetSpellInfo(7004));
+
+    assert(!CanUse(&early, &missingGlyphItem, 3));
+    assert(early.destroyedCount == destroyedBefore);
+    assert(castResults.back() == SPELL_FAILED_INVALID_GLYPH);
+    assert(castResultSpells.back() == sSpellMgr->GetSpellInfo(7005));
+
+    // A config reload that raises Major2 to 60 while an online level-25 player
+    // still has the old visible mask must block inscription immediately.
+    Player stale(25);
+    Login(&stale);
+    assert(stale.glyphMask == 0x0B);
+    sConfigMgr->options["GlyphUnlocks.Major2.Level"] = "60";
+    Load();
+    assert(stale.glyphMask == 0x0B); // visual mask intentionally not refreshed yet
+    destroyedBefore = stale.destroyedCount;
+    assert(!CanUse(&stale, &majorGlyphItem, 3));
+    assert(stale.destroyedCount == destroyedBefore);
+    assert(stale.glyphs[3] == 0);
+    assert(castResults.back() == SPELL_FAILED_GLYPH_SOCKET_LOCKED);
+
+    // Raising a slot's requirement above vanilla must block inscription even
+    // when the player meets the vanilla threshold, without consuming the glyph.
+    sConfigMgr->options["GlyphUnlocks.Major2.Level"] = "25";
+    sConfigMgr->options["GlyphUnlocks.Major1.Level"] = "60";
+    Load();
+    Player strict(55);
+    Login(&strict);
+    assert(strict.glyphMask == 0x0E); // bits 1,2,3 (Major1 locked)
+    destroyedBefore = strict.destroyedCount;
+    assert(!CanUse(&strict, &majorGlyphItem, 0));
+    assert(strict.destroyedCount == destroyedBefore);
+    assert(strict.glyphs[0] == 0);
+    assert(castResults.back() == SPELL_FAILED_GLYPH_SOCKET_LOCKED);
+
+    // Disabling the module leaves all item use to the core.
+    sConfigMgr->options["GlyphUnlocks.Enable"] = "0";
+    Load();
+    Player disabled(25);
+    Login(&disabled);
+    destroyedBefore = disabled.destroyedCount;
+    assert(CanUse(&disabled, &majorGlyphItem, 3));
+    assert(disabled.destroyedCount == destroyedBefore);
+    assert(disabled.glyphs[3] == 0);
+
+    std::cout << "PASS: bonus talents, DK, glyph masks/cleanup/early use, dual spec price and level, reload/restore\n";
 }

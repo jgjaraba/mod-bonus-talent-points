@@ -1,13 +1,54 @@
 #pragma once
+#include "WorldSession.h"
 #include <array>
 #include <cstdint>
+#include <map>
+#include <set>
 #include <vector>
 using uint8 = std::uint8_t;
+using uint16 = std::uint16_t;
+using int32 = std::int32_t;
 using uint32 = std::uint32_t;
 constexpr uint8 CLASS_DEATH_KNIGHT = 6;
 constexpr uint32 PLAYER_GLYPHS_ENABLED = 999;
+constexpr uint8 MAX_SPELL_EFFECTS = 3;
+constexpr uint8 MAX_ITEM_PROTO_SPELLS = 5;
+enum SpellEffects { SPELL_EFFECT_NONE = 0, SPELL_EFFECT_APPLY_GLYPH = 74 };
+enum SpellCastResult {
+    SPELL_CAST_OK = 0,
+    SPELL_FAILED_GLYPH_SOCKET_LOCKED = 1,
+    SPELL_FAILED_INVALID_GLYPH = 2,
+    SPELL_FAILED_UNIQUE_GLYPH = 3,
+    SPELL_FAILED_DONT_REPORT = 4
+};
+enum TriggerCastFlags {
+    TRIGGERED_NONE = 0,
+    TRIGGERED_IGNORE_SHAPESHIFT = 0x400,
+    TRIGGERED_IGNORE_CASTER_AURASTATE = 0x800,
+    TRIGGERED_FULL_MASK = 0x7FFFF
+};
+enum ItemSpelltriggerType { ITEM_SPELLTRIGGER_ON_USE = 0 };
+struct SpellEffectInfo { uint32 Effect = 0; int32 MiscValue = 0; };
+struct SpellInfo { uint32 Id = 0; SpellEffectInfo Effects[MAX_SPELL_EFFECTS]{}; };
+struct Aura {
+    SpellInfo const* triggeredByAuraSpellInfo = nullptr;
+    SpellInfo const* GetTriggeredByAuraSpellInfo() const { return triggeredByAuraSpellInfo; }
+};
+struct _Spell { int32 SpellId = 0; uint32 SpellTrigger = 0; int32 SpellCharges = 0; };
+struct ItemTemplate { _Spell Spells[MAX_ITEM_PROTO_SPELLS]{}; int32 Stackable = 1; };
+struct Item {
+    ItemTemplate const* tmpl = nullptr;
+    ItemTemplate const* GetTemplate() const { return tmpl; }
+};
+class Player;
+class SpellCastTargets { public: };
+class Spell {
+public:
+    static void SendCastResult(Player* caster, SpellInfo const* spellInfo, uint8 castCount, SpellCastResult result);
+};
 class Player {
 public:
+    using AuraMap = std::map<uint32, Aura*>;
     Player(uint32 level, uint8 cl = 1, uint32 mapId = 0) : level_(level), cl_(cl), mapId_(mapId) {}
     uint32 GetLevel() const { return level_; }
     uint8 getClass() const { return cl_; }
@@ -17,13 +58,51 @@ public:
     void SetMapId(uint32 mapId) { mapId_ = mapId; }
     uint32 GetGlyph(uint8 slot) const { return glyphs.at(slot); }
     void SetGlyph(uint8 slot, uint32 glyph, bool save) { glyphs.at(slot) = glyph; glyphSaveCalls += save; }
-    void RemoveAurasDueToSpell(uint32 id) { removedAuras.push_back(id); }
+    uint32 GetGlyphSlot(uint8 slot) const { return glyphSlots.at(slot); }
+    void SetGlyphSlot(uint8 slot, uint32 value) { glyphSlots.at(slot) = value; }
+    void RemoveAurasDueToSpell(uint32 id) { removedAuras.push_back(id); activeAuras.erase(id); }
     void SetUInt32Value(uint32 field, uint32 value) { if (field == PLAYER_GLYPHS_ENABLED) glyphMask = value; }
+    uint32 GetUInt32Value(uint32 field) const { return field == PLAYER_GLYPHS_ENABLED ? glyphMask : 0; }
+    bool HasAura(uint32 spellId) const { return activeAuras.count(spellId) != 0; }
+    void AddAura(uint32 spellId) { activeAuras.insert(spellId); }
+    void SendLearnPacket(uint32 spellId, bool learn) {
+        if (learn) learnedSpells.push_back(spellId);
+        else unlearnedSpells.push_back(spellId);
+    }
+    void CastSpell(Player* /*victim*/, uint32 spellId, TriggerCastFlags /*flags*/) {
+        castSpells.push_back(spellId);
+        activeAuras.insert(spellId);
+    }
+    void SendTalentsInfoData(bool /*pet*/) { ++talentsInfoCalls; }
+    void DestroyItemCount(Item* item, uint32& count, bool /*update*/) {
+        destroyedItems.push_back(item);
+        destroyedCount += count;
+        count = 0;
+    }
+    AuraMap& GetOwnedAuras() { return ownedAuras; }
+    void RemoveOwnedAura(AuraMap::iterator& it) {
+        auto current = it++;
+        ownedAuras.erase(current);
+    }
+    WorldSession* GetSession() { return &session; }
+
     uint32 recalculations = 0;
     uint32 glyphSaveCalls = 0;
     uint32 glyphMask = 0;
-    std::array<uint32,6> glyphs {{0,0,0,0,0,0}};
+    uint32 talentsInfoCalls = 0;
+    uint32 destroyedCount = 0;
+    std::array<uint32, 6> glyphs {{0, 0, 0, 0, 0, 0}};
+    std::array<uint32, 6> glyphSlots {{21, 22, 23, 24, 25, 26}};
+    std::set<uint32> activeAuras;
     std::vector<uint32> removedAuras;
+    std::vector<uint32> learnedSpells;
+    std::vector<uint32> unlearnedSpells;
+    std::vector<uint32> castSpells;
+    std::vector<Item*> destroyedItems;
+    AuraMap ownedAuras;
 private:
-    uint32 level_; uint8 cl_; uint32 mapId_;
+    uint32 level_;
+    uint8 cl_;
+    uint32 mapId_;
+    WorldSession session;
 };

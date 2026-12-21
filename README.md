@@ -72,6 +72,8 @@ You can set, for example, `DualSpec.MinLevel = 25` and `DualSpec.CostGold = 100`
 
 All six levels accept 1..255; values outside this range fall back to their respective defaults and log an error. Glyph slots are set by `PLAYER_GLYPHS_ENABLED`; visual locked-slot tooltips in the **unmodified client** may still refer to the standard required level.
 
+AzerothCore's `Spell::EffectApplyGlyph` also hardcodes the original per-slot levels. If a slot is unlocked earlier, the client shows it open, but the core rejects the glyph after the item has already been consumed. This module's glyph item-use hook (`OnPlayerCanCastItemUseSpell`) now enforces the configured levels on glyph use: it rejects locked or invalid slots without consuming the item, and applies the glyph (replacing the old aura/glyph, saving and consuming one item) itself when a slot is configured below the vanilla threshold. Slots at or above the vanilla threshold still use the core's normal path.
+
 ### IMPORTANT: restricting previously unlocked glyphs
 
 If you change a slot's required level **upward**, an existing character may have a glyph inserted into that slot already. The default `GlyphUnlocks.ClearLockedGlyphs = 1` **irreversibly removes the now-illegal glyph, and its active aura, upon login, level change or spec activation**. Installed glyph items are **not refunded**. Inactive specs are checked as soon as they are activated. Make a character database backup before imposing later levels on existing characters.
@@ -96,7 +98,7 @@ As before, +1 bonus point is granted cumulatively at each of the ten configured 
 
 ## Configuration reload
 
-`.reload config` reloads module options. The **dual-spec level** and **newly prepared gossip prices** refresh immediately. For **already-online players**, glyph masks and available talent points refresh at the next **login/level change/spec switch** (talents also refresh when their usual AzerothCore code recalculates). A relog is recommended after changing the rules. When disabling `GlyphUnlocks.Enable`, a relog returns the player to the core's native glyph mask.
+`.reload config` reloads module options. The **dual-spec level** and **newly prepared gossip prices** refresh immediately. For **already-online players**, glyph masks and available talent points refresh at the next **login/level change/spec switch** (talents also refresh when their usual AzerothCore code recalculates). Glyph item use already enforces the current configured levels immediately even while the visible mask is awaiting that refresh. A relog is recommended after changing the rules. When disabling `GlyphUnlocks.Enable`, a relog returns the player to the core's native glyph mask.
 
 ## Manual acceptance checks
 
@@ -105,6 +107,8 @@ As before, +1 bonus point is granted cumulatively at each of the ten configured 
 - [ ] DK inside map 609 keeps intro quest progression; leaving provides the bonus.
 - [ ] With original glyph defaults: level 15 mask `0x03`, level 30 `0x0B`, level 50 `0x0F`, level 70 `0x1F`, level 80 `0x3F`.
 - [ ] Set `GlyphUnlocks.Major2.Level = 25`; at level 25 second major slot unlocks and accepts a glyph; it survives re-log and dual spec switches.
+- [ ] Using a glyph on a slot locked by configuration (including a slot raised above vanilla) fails and does **not** consume the glyph item; a wrong-type or duplicate glyph also leaves the item intact.
+- [ ] Replacing an existing glyph with an earlier-unlocked slot removes the old glyph aura, applies the new one and consumes exactly one glyph item.
 - [ ] Test `DualSpec.MinLevel = 25`, `DualSpec.CostGold = 100` on a new character with exactly 100 gold. Check popup **and** actual deduction; a level 24 character must not be able to purchase.
 - [ ] With `DualSpec.CostGold = 0`, purchase is free; with `DualSpec.Enable = 0`, original cost returns after config reload.
 - [ ] For later unlocks: test occupied slot relocking in **development** only, after backing up the character DB; test both active and inactive specs.
@@ -119,7 +123,7 @@ cd modules/mod-bonus-talent-points
 ./tests/run_stub_tests.sh
 ```
 
-They compile all three features and check milestones, DK exception, glyph bit masks and removal, trainer cost in copper, level override, config reload and price restoration. These isolated tests **are not equivalent to linking against your running AzerothCore**.
+They compile all three features and check milestones, DK exception, glyph bit masks and cleanup, early glyph application/replacement, locked/invalid/duplicate glyph rejection without consumption, stale-mask config enforcement, trainer cost in copper, level override, config reload and price restoration. These isolated tests **are not equivalent to linking against your running AzerothCore**.
 
 ## Implementation links
 
