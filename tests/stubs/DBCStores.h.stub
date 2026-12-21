@@ -1,10 +1,21 @@
 #pragma once
 #include "Player.h"
-struct GlyphPropertiesEntry { uint32 SpellId; };
+#include <map>
+struct GlyphPropertiesEntry { uint32 Id = 0; uint32 SpellId = 0; uint32 TypeFlags = 0; };
+struct GlyphSlotEntry { uint32 Id = 0; uint32 TypeFlags = 0; uint32 Order = 0; };
 struct GlyphStore {
+    std::map<uint32, GlyphPropertiesEntry> entries;
     GlyphPropertiesEntry const* LookupEntry(uint32 id) const {
-        static GlyphPropertiesEntry sample {4567};
-        return id==123 ? &sample : nullptr;
+        auto it = entries.find(id);
+        return it == entries.end() ? nullptr : &it->second;
+    }
+};
+struct GlyphSlotStore {
+    std::map<uint32, GlyphSlotEntry> entries;
+    GlyphSlotEntry const* LookupEntry(uint32 id) const {
+        auto it = entries.find(id);
+        return it == entries.end() ? nullptr : &it->second;
     }
 };
 extern GlyphStore sGlyphPropertiesStore;
+extern GlyphSlotStore sGlyphSlotStore;

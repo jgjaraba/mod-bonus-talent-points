@@ -27,6 +27,8 @@ GlyphUnlocks.Enable = 1
 # The original WotLK thresholds (defaults) are preserved on installation.
 # Slots are indexed by PLAYER_GLYPHS_ENABLED bits, NOT by display order.
 # Levels 1..255; the client may retain original tooltips for locked slots.
+# The module also enforces these levels server-side on glyph item use, so a
+# locked or invalid slot does not consume the glyph item.
 GlyphUnlocks.Major1.Level = 15
 GlyphUnlocks.Minor1.Level = 15
 GlyphUnlocks.Minor2.Level = 50

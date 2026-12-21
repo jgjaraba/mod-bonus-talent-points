@@ -1,3 +1,5 @@
 #pragma once
-#define LOG_INFO(...) do { } while(0)
-#define LOG_ERROR(...) do { } while(0)
+template <typename... Args>
+inline void stubLog(Args const&...) { }
+#define LOG_INFO(...) stubLog(__VA_ARGS__)
+#define LOG_ERROR(...) stubLog(__VA_ARGS__)
